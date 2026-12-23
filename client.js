@@ -126,6 +126,8 @@ window.__ModuleLoader__.load({
 			'menu.unarchiveSession': '取消归档',
 			'menu.pinSession': '置顶会话',
 			'menu.unpinSession': '取消置顶',
+			'menu.pinProject': '置顶项目',
+			'menu.unpinProject': '取消置顶项目',
 			'menu.sessionId': '复制 Session ID',
 			'menu.openInNew': '打开',
 			'toast.sessionIdCopied': 'Session ID 已复制',
@@ -242,6 +244,8 @@ window.__ModuleLoader__.load({
 			'menu.unarchiveSession': 'Unarchive',
 			'menu.pinSession': 'Pin session',
 			'menu.unpinSession': 'Unpin session',
+			'menu.pinProject': 'Pin project',
+			'menu.unpinProject': 'Unpin project',
 			'menu.sessionId': 'Copy session ID',
 			'menu.openInNew': 'Open',
 			'toast.sessionIdCopied': 'Session ID copied',
@@ -456,6 +460,7 @@ window.__ModuleLoader__.load({
 				recentCollapsed: false,
 				collapsedNodes: [],
 				groupOrder: [],
+				pinnedProjects: [],
 				fontSection: FONT_DEFAULTS.section,
 				fontGroup: FONT_DEFAULTS.group,
 				fontRow: FONT_DEFAULTS.row,
@@ -470,7 +475,7 @@ window.__ModuleLoader__.load({
 			};
 		}
 
-		const FONT_DEFAULTS = { section: 14, group: 14.5, row: 14 };
+		const FONT_DEFAULTS = { section: 14.5, group: 15.5, row: 14.5 };
 		const FONT_MIN = 8;
 		const FONT_MAX = 22;
 		const FONT_STEP = 0.5;
@@ -493,11 +498,13 @@ function getFocusWorkspaceId() {
 function updateScrollFades(event) {
 	const el = event && event.currentTarget;
 	if (!el) return;
-	const rest = el.scrollHeight - el.clientHeight - el.scrollTop;
-	const top = el.scrollTop > 0 ? Math.min(10, el.scrollTop) : 0;
-	const bottom = rest > 0 ? Math.min(10, rest) : 0;
-	el.style.setProperty('--sr-fade-top', top + 'px');
-	el.style.setProperty('--sr-fade-bottom', bottom + 'px');
+	const host = el.parentElement;
+	if (!host) return;
+	const overflow = el.scrollHeight - el.clientHeight;
+	const top = overflow > 1 ? Math.min(10, Math.max(0, el.scrollTop)) : 0;
+	const bottom = overflow > 1 ? Math.min(10, Math.max(0, overflow - el.scrollTop)) : 0;
+	host.style.setProperty('--sr-fade-top', top + 'px');
+	host.style.setProperty('--sr-fade-bottom', bottom + 'px');
 }
 
 function clampFont(value) {
@@ -529,7 +536,15 @@ function clampFont(value) {
 				out.wsCollapsed = !!parsed.wsCollapsed;
 				out.recentCollapsed = !!parsed.recentCollapsed;
 				if (Array.isArray(parsed.collapsedNodes)) out.collapsedNodes = parsed.collapsedNodes.filter(function (v) { return typeof v === 'string'; });
-				if (Array.isArray(parsed.groupOrder)) out.groupOrder = parsed.groupOrder.filter(function (v) { return typeof v === 'string'; });
+			if (Array.isArray(parsed.groupOrder)) out.groupOrder = parsed.groupOrder.filter(function (v) { return typeof v === 'string'; });
+			if (Array.isArray(parsed.pinnedProjects)) {
+				const seenProject = new Set();
+				out.pinnedProjects = parsed.pinnedProjects.filter(function (v) {
+					if (typeof v !== 'string' || seenProject.has(v)) return false;
+					seenProject.add(v);
+					return true;
+				});
+			}
 				if (parsed.fontSection !== undefined) out.fontSection = toFontSize(parsed.fontSection, 'section');
 				if (parsed.fontGroup !== undefined) out.fontGroup = toFontSize(parsed.fontGroup, 'group');
 				if (parsed.fontRow !== undefined) out.fontRow = toFontSize(parsed.fontRow, 'row');
@@ -1261,12 +1276,13 @@ function StatusDot(props) {
 			const [toast, setToast] = useState(null);
 			const [drag, setDrag] = useState(null);
 			const [dropTarget, setDropTarget] = useState(null);
-			const [resizeLive, setResizeLive] = useState(null);
 			const [appearanceOpen, setAppearanceOpen] = useState(false);
-			const [wsContentH, setWsContentH] = useState(0);
-			const wsInnerRef = useRef(null);
-			const animTimer = useRef(0);
-			const [animating, setAnimating] = useState(false);
+			const rootRef = useRef(null);
+			const widthMoving = useRef(false);
+			const flipPending = useRef(null);
+			const flipAnims = useRef(null);
+			if (!flipAnims.current) flipAnims.current = [];
+			const flipRun = useRef(null);
 			const [groupDrag, setGroupDrag] = useState(null);
 			const groupHold = useRef(0);
 			const groupDragMeta = useRef(null);
@@ -1281,44 +1297,37 @@ function StatusDot(props) {
 				// eslint-disable-next-line react-hooks/exhaustive-deps
 			}, []);
 
-			useLayoutEffect(function () {
-				const el = wsInnerRef.current;
-				if (!el) return undefined;
-				let frame = 0;
-				function measure() {
-					frame = 0;
-					const target = el.firstElementChild || el;
-					const next = target.scrollHeight + 6;
-					setWsContentH(function (prev) { return Math.abs(prev - next) < 1 ? prev : next; });
-				}
-				function schedule() {
-					if (frame) return;
-					frame = window.requestAnimationFrame(measure);
-				}
-				measure();
-				if (typeof ResizeObserver === 'function') {
-					const ro = new ResizeObserver(schedule);
-					ro.observe(el);
-					return function () {
-						if (frame) window.cancelAnimationFrame(frame);
-						ro.disconnect();
-					};
-				}
-				return function () {
-					if (frame) window.cancelAnimationFrame(frame);
-				};
-			}, []);
-
-			function startAnim() {
-				setAnimating(true);
-				if (animTimer.current) window.clearTimeout(animTimer.current);
-				animTimer.current = window.setTimeout(function () { setAnimating(false); }, 360);
-			}
 			useEffect(function () {
-				return function () { if (animTimer.current) window.clearTimeout(animTimer.current); };
-			}, []);
+				const node = rootRef.current;
+				if (!node || typeof ResizeObserver !== 'function') return undefined;
+				let lastWidth = node.clientWidth;
+				let timer = 0;
+				function stop() {
+					timer = 0;
+					widthMoving.current = false;
+					node.classList.remove('is-width-moving');
+				}
+				const ro = new ResizeObserver(function (entries) {
+					const rect = entries[entries.length - 1].contentRect;
+					if (Math.abs(rect.width - lastWidth) < 1) return;
+					lastWidth = rect.width;
+					widthMoving.current = true;
+					node.classList.add('is-width-moving');
+					if (timer) window.clearTimeout(timer);
+					timer = window.setTimeout(stop, 220);
+				});
+				ro.observe(node);
+				return function () {
+					if (timer) window.clearTimeout(timer);
+					ro.disconnect();
+					widthMoving.current = false;
+					node.classList.remove('is-width-moving');
+				};
+			}, [props.wide]);
+
 			const searchInput = useRef(null);
 			const pendingReveal = useRef(null);
+			const pendingRevealQuick = useRef(false);
 			const groupRefs = useRef(null);
 			if (!groupRefs.current) groupRefs.current = new Map();
 			const rowRefs = useRef(null);
@@ -1331,9 +1340,92 @@ function StatusDot(props) {
 				return function () { clearInterval(timer); };
 			}, []);
 
+			/* Pane collapses are driven by Web Animations for exactly one transition:
+			 * both sections get numeric flex bases for the duration, so their heights
+			 * always add up to the same free space. The flex layout takes over again
+			 * as soon as the animation finishes. */
+			const beginLayoutFlip = useCallback(function () {
+				const rootEl = rootRef.current;
+				if (!rootEl || rootEl.classList.contains('is-global-scroll')) return;
+				const wsEl = rootEl.querySelector('.sr-section-ws');
+				const recentEl = rootEl.querySelector('.sr-section-recent');
+				if (!wsEl || !recentEl) return;
+				const pending = {
+					ws: wsEl.getBoundingClientRect().height,
+					recent: recentEl.getBoundingClientRect().height,
+					token: {}
+				};
+				flipRun.current = pending.token;
+				const old = flipAnims.current;
+				flipAnims.current = [];
+				for (let i = 0; i < old.length; i++) {
+					try { old[i].cancel(); } catch (err) { /* already finished */ }
+				}
+				flipPending.current = pending;
+				rootEl.classList.remove('is-flip-running');
+				rootEl.classList.add('is-flip-animating');
+			}, []);
+
+			useLayoutEffect(function () {
+				const from = flipPending.current;
+				if (!from) return;
+				flipPending.current = null;
+				const rootEl = rootRef.current;
+				if (!rootEl) return;
+				const wsEl = rootEl.querySelector('.sr-section-ws');
+				const recentEl = rootEl.querySelector('.sr-section-recent');
+				const token = from.token;
+				function settle() {
+					if (flipRun.current !== token) return;
+					flipRun.current = null;
+					flipAnims.current = [];
+					rootEl.classList.remove('is-flip-animating');
+					rootEl.classList.remove('is-flip-running');
+				}
+				if (!wsEl || !recentEl) {
+					settle();
+					return;
+				}
+				const targetWs = wsEl.getBoundingClientRect().height;
+				const targetRecent = recentEl.getBoundingClientRect().height;
+				rootEl.classList.add('is-flip-running');
+				const anims = [];
+				function grow(el, before, after) {
+					if (Math.abs(before - after) < 0.5 || typeof el.animate !== 'function') return;
+					try {
+						anims.push(el.animate([
+							{ flexGrow: 0, flexShrink: 0, flexBasis: before + 'px' },
+							{ flexGrow: 0, flexShrink: 0, flexBasis: after + 'px' }
+						], { duration: 300, easing: 'cubic-bezier(.4,0,.2,1)' }));
+					} catch (err) {
+						/* Web Animations unavailable: the final flex layout is still correct. */
+					}
+				}
+				grow(wsEl, from.ws, targetWs);
+				grow(recentEl, from.recent, targetRecent);
+				if (!anims.length) {
+					settle();
+					return;
+				}
+				flipAnims.current = anims;
+				Promise.all(anims.map(function (anim) { return anim.finished; })).then(settle, settle);
+			}, [view.wsCollapsed, view.recentCollapsed, view.split]);
+
+			useEffect(function () {
+				return function () {
+					flipRun.current = null;
+					const anims = flipAnims.current;
+					flipAnims.current = [];
+					for (let i = 0; i < anims.length; i++) {
+						try { anims[i].cancel(); } catch (err) { /* ignore */ }
+					}
+				};
+			}, []);
+
 			const patchView = useCallback(function (patch) {
 				setView(function (prev) {
-					const next = Object.assign({}, prev, patch);
+					const extra = typeof patch === 'function' ? patch(prev) : patch;
+					const next = Object.assign({}, prev, extra);
 					writeView(next);
 					return next;
 				});
@@ -1363,16 +1455,36 @@ function StatusDot(props) {
 
 			const orderedGroups = useMemo(function () {
 				const order = view.groupOrder;
-				if (!Array.isArray(order) || order.length === 0) return groups;
-				const rank = new Map();
-				for (let i = 0; i < order.length; i++) rank.set(order[i], i);
-				const big = 100000;
-				return groups.map(function (g, i) { return { g: g, i: i }; }).sort(function (a, b) {
-					const ra = rank.has(a.g.id) ? rank.get(a.g.id) : big + a.i;
-					const rb = rank.has(b.g.id) ? rank.get(b.g.id) : big + b.i;
-					return ra - rb;
+				let base = groups;
+				if (Array.isArray(order) && order.length > 0) {
+					const rank = new Map();
+					for (let i = 0; i < order.length; i++) rank.set(order[i], i);
+					const big = 100000;
+					base = groups.map(function (g, i) { return { g: g, i: i }; }).sort(function (a, b) {
+						const ra = rank.has(a.g.id) ? rank.get(a.g.id) : big + a.i;
+						const rb = rank.has(b.g.id) ? rank.get(b.g.id) : big + b.i;
+						return ra - rb;
+					}).map(function (x) { return x.g; });
+				}
+				const pinned = new Set(Array.isArray(view.pinnedProjects) ? view.pinnedProjects : []);
+				let activeId = '';
+				if (currentId) {
+					for (let i = 0; i < base.length; i++) {
+						if (base[i].sessions.indexOf(currentId) >= 0) {
+							activeId = base[i].id;
+							break;
+						}
+					}
+				}
+				if (!activeId && pinned.size === 0) return base;
+				const tier = function (id) {
+					if (pinned.has(id)) return 0;
+					return id === activeId ? 1 : 2;
+				};
+				return base.map(function (g, i) { return { g: g, i: i, tier: tier(g.id) }; }).sort(function (a, b) {
+					return (a.tier - b.tier) || (a.i - b.i);
 				}).map(function (x) { return x.g; });
-			}, [groups, view.groupOrder]);
+			}, [groups, view.groupOrder, view.pinnedProjects, currentId]);
 
 			const cancelGroupHold = useCallback(function () {
 				if (groupHold.current) {
@@ -1608,10 +1720,23 @@ function StatusDot(props) {
 				Promise.resolve(picked).then(function (path) {
 					if (!path) return null;
 					return props.createWorkspace(path);
+				}).then(function (workspace) {
+					const created = workspace && workspace.workspaceId;
+					if (!created) return;
+					if (view.wsCollapsed) beginLayoutFlip();
+					patchView(function (prev) {
+						const list = Array.isArray(prev.groupOrder) ? prev.groupOrder : [];
+						const rest = list.filter(function (item) { return item !== created; });
+						const next = { groupOrder: [created].concat(rest) };
+						if (prev.wsCollapsed) next.wsCollapsed = false;
+						return next;
+					});
+					pendingReveal.current = created;
+					pendingRevealQuick.current = true;
 				}).catch(function () {
 					notify({ message: tr('toast.createFailed') });
 				});
-			}, [notify, props, tr]);
+			}, [notify, props, tr, view.wsCollapsed, beginLayoutFlip]);
 
 			const submitRenameWorkspace = useCallback(function () {
 				if (!dialog || dialog.busy) return;
@@ -1698,6 +1823,19 @@ function StatusDot(props) {
 				});
 			}, [notify, props, tr]);
 
+			const toggleProjectPin = useCallback(function (id, pinned) {
+				patchView(function (prev) {
+					const current = Array.isArray(prev.pinnedProjects) ? prev.pinnedProjects : [];
+					const has = current.indexOf(id) >= 0;
+					if (pinned === has) return {};
+					return {
+						pinnedProjects: pinned
+							? [id].concat(current.filter(function (item) { return item !== id; }))
+							: current.filter(function (item) { return item !== id; })
+					};
+				});
+			}, [patchView]);
+
 			const forkSession = useCallback(function (id) {
 				try {
 					Promise.resolve(props.forkSession(id)).catch(function () {
@@ -1746,8 +1884,8 @@ function StatusDot(props) {
 				next.add(group.id);
 				const patch = { expanded: Array.from(next) };
 				if (view.wsCollapsed) {
+					beginLayoutFlip();
 					patch.wsCollapsed = false;
-					startAnim();
 				}
 				if (collapsedNodes.size) {
 					const owners = [];
@@ -1763,7 +1901,7 @@ function StatusDot(props) {
 				}
 				patchView(patch);
 				pendingReveal.current = group.id;
-			}, [groups, expandedSet, view.wsCollapsed, collapsedNodes, patchView]);
+			}, [groups, expandedSet, view.wsCollapsed, collapsedNodes, patchView, beginLayoutFlip]);
 
 			function trackDragTarget() {
 				if (!groupDrag) return;
@@ -1849,10 +1987,10 @@ function StatusDot(props) {
 				if (!id) return;
 				pendingRecent.current = id;
 				if (view.recentCollapsed) {
-					startAnim();
+					beginLayoutFlip();
 					patchView({ recentCollapsed: false });
 				}
-			}, [view.recentCollapsed, patchView]);
+			}, [view.recentCollapsed, patchView, beginLayoutFlip]);
 
 			/* ---------------- menu items ---------------- */
 			const viewMenuItems = useMemo(function () {
@@ -1991,21 +2129,29 @@ function StatusDot(props) {
 			const workspaceMenuItems = useMemo(function () {
 				if (!menu || menu.kind !== 'workspace') return [];
 				const group = menu.group;
+				const projectPinned = !!(group && Array.isArray(view.pinnedProjects) && view.pinnedProjects.indexOf(group.id) >= 0);
 				const out = [
 					{ id: 'new-session', label: tr('actions.newSession'), icon: h(Icon, { name: 'newChat', size: 14 }) }
 				];
 				if (group && group.kind === 'workspace') {
+					out.push({
+						id: projectPinned ? 'unpin-project' : 'pin-project',
+						label: tr(projectPinned ? 'menu.unpinProject' : 'menu.pinProject'),
+						icon: h(Icon, { name: projectPinned ? 'pin' : 'pinFill', size: 14 })
+					});
 					out.push({ type: 'separator', id: 'ws-sep' });
 					out.push({ id: 'rename', label: tr('rename'), icon: h(Icon, { name: 'edit', size: 14 }) });
 					out.push({ id: 'delete', label: tr('delete.workspace'), icon: h(Icon, { name: 'trash', size: 14 }), danger: true });
 				}
 				return out;
-			}, [menu, tr]);
+			}, [menu, tr, view.pinnedProjects]);
 
 			function onWorkspaceMenuPick(id) {
 				const group = menu && menu.group;
 				if (!group) return;
 				if (id === 'new-session') newSession(group.kind === 'workspace' ? group.id : undefined);
+				else if (id === 'pin-project') toggleProjectPin(group.id, true);
+				else if (id === 'unpin-project') toggleProjectPin(group.id, false);
 				else if (id === 'rename') setDialog({ type: 'rename-workspace', id: group.id, value: group.title, busy: false, error: null });
 				else if (id === 'delete') setDialog({ type: 'delete-workspace', id: group.id, value: group.title, busy: false, error: null });
 				setMenu(null);
@@ -2062,12 +2208,14 @@ function StatusDot(props) {
 			useEffect(function () {
 				const key = pendingReveal.current;
 				if (key) {
-					pendingReveal.current = null;
 					const node = groupRefs.current ? groupRefs.current.get(key) : null;
 					if (node && typeof node.scrollIntoView === 'function') {
+						const quick = pendingRevealQuick.current;
+						pendingReveal.current = null;
+						pendingRevealQuick.current = false;
 						window.setTimeout(function () {
 							node.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-						}, 260);
+						}, quick ? 60 : 260);
 					}
 				}
 				const sid = pendingRecent.current;
@@ -2421,46 +2569,26 @@ function StatusDot(props) {
 					});
 				} else {
 					const nodes = view.groupBy === 'workspace-tree'
-						? buildTreeGroups(groups).map(renderContainer)
+						? buildTreeGroups(orderedGroups).map(renderContainer)
 						: orderedGroups.map(renderGroup);
 					workspaceBody = h('div', { key: 'groups', className: 'sr-scroll', onScroll: updateScrollFades }, nodes);
 				}
 			}
 
-			const WS_HEAD_H = 34;
-			const wsRatio = resizeLive && typeof resizeLive.ws === 'number'
-				? resizeLive.ws
-				: (typeof view.wsRatio === 'number' ? view.wsRatio : null);
-			const wsPx = (!resizeLive || typeof resizeLive.ws !== 'number') && typeof view.wsPx === 'number' && view.wsPx > 0
-				? view.wsPx
-				: null;
-			let wsSectionStyle = null;
-			if (!view.split) {
-				wsSectionStyle = null;
-			} else if (view.wsCollapsed) {
-				wsSectionStyle = { flex: '0 0 ' + WS_HEAD_H + 'px' };
-			} else if (wsPx !== null) {
-				wsSectionStyle = { flex: '0 0 ' + wsPx + 'px', maxHeight: 'none' };
-			} else if (wsRatio !== null) {
-				wsSectionStyle = { flex: '0 0 calc((100% - 10px) * ' + wsRatio + ')', maxHeight: 'none' };
-			} else if (wsContentH > 0) {
-				wsSectionStyle = { flex: '0 0 ' + Math.max(WS_HEAD_H + 8, wsContentH + WS_HEAD_H) + 'px' };
-			}
-
-			const workspaceSection = h('div', { key: 'ws', className: 'sr-section sr-section-ws' + (view.wsCollapsed ? ' is-collapsed' : ''), style: wsSectionStyle }, [
+			const workspaceSection = h('div', { key: 'ws', className: 'sr-section sr-section-ws' + (view.wsCollapsed ? ' is-collapsed' : '') }, [
 				h(SectionHeader, {
 					key: 'h',
 					label: view.groupBy === 'flat' ? tr('section.sessions') : tr('section.workspaces'),
 					count: view.groupBy === 'flat' ? flatIds.length : groups.length,
 					collapsed: view.wsCollapsed,
-					onToggle: function () { startAnim(); patchView({ wsCollapsed: !view.wsCollapsed, expanded: view.wsCollapsed ? view.expanded : [] }); },
+					onToggle: function () { beginLayoutFlip(); patchView({ wsCollapsed: !view.wsCollapsed, expanded: view.wsCollapsed ? view.expanded : [] }); },
 					tr: tr
 				}),
 				h('div', {
 					key: 'body',
 					className: 'sr-section-body' + (view.wsCollapsed ? '' : ' is-open'),
 					'aria-hidden': view.wsCollapsed ? 'true' : 'false'
-				}, h('div', { key: 'inner', ref: wsInnerRef, className: 'sr-section-inner' }, workspaceBody))
+				}, h('div', { key: 'inner', className: 'sr-section-inner' }, workspaceBody))
 			]);
 
 			/* ---------------- recent section ---------------- */
@@ -2479,7 +2607,7 @@ function StatusDot(props) {
 					label: tr('section.recent'),
 					count: recentIds.length,
 					collapsed: view.recentCollapsed,
-					onToggle: function () { startAnim(); patchView({ recentCollapsed: !view.recentCollapsed }); },
+					onToggle: function () { beginLayoutFlip(); patchView({ recentCollapsed: !view.recentCollapsed }); },
 					tr: tr
 				}),
 				h('div', {
@@ -2619,8 +2747,6 @@ function StatusDot(props) {
 			}
 
 			/* ---------------- resize ---------------- */
-			const wsDragging = !!(resizeLive && typeof resizeLive.ws === 'number');
-
 			function startResize() {
 				return function (event) {
 					if (event.button !== undefined && event.button !== 0) return;
@@ -2641,7 +2767,8 @@ function StatusDot(props) {
 					let lastY = startY;
 					let rafId = 0;
 					if (rootEl) {
-						rootEl.style.setProperty('--sr-drag-ws', startWsH + 'px');
+						rootEl.style.setProperty('--sr-ws-ratio', String(startWsH / pairH));
+						rootEl.classList.add('has-split');
 						rootEl.classList.add('is-resizing');
 					}
 					document.body.style.userSelect = 'none';
@@ -2653,7 +2780,7 @@ function StatusDot(props) {
 						if (Math.abs(next - wsH) < 0.5) return;
 						wsH = next;
 						if (rootEl) {
-							rootEl.style.setProperty('--sr-drag-ws', next + 'px');
+							rootEl.style.setProperty('--sr-ws-ratio', String(wsH / pairH));
 						}
 					};
 					const onMove = function (moveEvent) {
@@ -2669,11 +2796,10 @@ function StatusDot(props) {
 						if (rafId) { window.cancelAnimationFrame(rafId); rafId = 0; }
 						document.body.style.cursor = '';
 						document.body.style.userSelect = '';
-						patchView({ wsRatio: Math.round((wsH / pairH) * 1000) / 1000, wsPx: Math.round(wsH), recentRatio: null });
+						patchView({ wsRatio: Math.round((wsH / pairH) * 1000) / 1000, wsPx: null, recentRatio: null });
 						var unlock = function () {
 							if (!rootEl) return;
 							rootEl.classList.remove('is-resizing');
-							rootEl.style.removeProperty('--sr-drag-ws');
 						};
 						if (typeof window.requestAnimationFrame === 'function') {
 							window.setTimeout(unlock, 60);
@@ -2691,7 +2817,7 @@ function StatusDot(props) {
 			function resizeHandle() {
 				return h('div', {
 					key: 'resize',
-					className: 'sr-resize' + (wsDragging ? ' is-dragging' : ''),
+					className: 'sr-resize',
 					role: 'separator',
 					'aria-orientation': 'horizontal',
 					title: tr('split.hint'),
@@ -2721,11 +2847,16 @@ function StatusDot(props) {
 			]) : null;
 			return h('div', {
 				key: 'root',
-				className: 'sr-root' + (animating ? ' is-animating' : '') + (view.recentAlign === 'independent' ? ' is-recent-independent' : '') + (view.split ? '' : ' is-global-scroll'),
+				ref: rootRef,
+				className: 'sr-root'
+					+ (view.split && typeof view.wsRatio === 'number' ? ' has-split' : '')
+					+ (view.recentAlign === 'independent' ? ' is-recent-independent' : '')
+					+ (view.split ? '' : ' is-global-scroll'),
 				style: {
 					'--sr-fs-section': view.fontSection + 'px',
 					'--sr-fs-group': view.fontGroup + 'px',
-					'--sr-fs-row': view.fontRow + 'px'
+					'--sr-fs-row': view.fontRow + 'px',
+					'--sr-ws-ratio': String(typeof view.wsRatio === 'number' ? view.wsRatio : 0.46)
 				},
 				'data-panel': view.panelStyle
 			}, [
@@ -2796,7 +2927,7 @@ function StatusDot(props) {
 		].join('\n');
 
 		const CSS_TEXT = [
-			'.sr-root{--sr-fs-section:11.5px;--sr-fs-group:12.6px;--sr-fs-row:12.5px;position:relative;display:flex;flex-direction:column;flex:1;min-height:0;width:100%;box-sizing:border-box;padding:0 4px 6px;overflow:hidden;color:var(--dsw-alias-label-primary);font-size:var(--sr-fs-row);font-synthesis-weight:none;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:geometricPrecision;letter-spacing:normal}',
+			'.sr-root{--sr-fs-section:11.5px;--sr-fs-group:12.6px;--sr-fs-row:12.5px;position:relative;display:flex;flex-direction:column;flex:1 1 0;height:100%;max-height:100%;min-height:0;width:calc(100% + 4px);margin-left:-4px;box-sizing:border-box;padding:0 4px 6px 0;overflow:hidden;interpolate-size:allow-keywords;color:var(--dsw-alias-label-primary);font-size:var(--sr-fs-row);font-synthesis-weight:none;-webkit-font-smoothing:antialiased;-moz-osx-font-smoothing:grayscale;text-rendering:geometricPrecision;letter-spacing:normal}',
 			'.sr-glass{position:absolute;inset:0;pointer-events:none;border-radius:10px;background:linear-gradient(180deg,color-mix(in srgb,var(--dsw-alias-bg-layer-1,#fff) 34%,transparent),color-mix(in srgb,var(--dsw-alias-bg-base,#fff) 18%,transparent));backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%)}',
 			'.sr-head{position:relative;display:flex;align-items:center;gap:2px;height:34px;flex:none;padding:0 2px}',
 			'.sr-spring{flex:1 1 auto}',
@@ -2809,16 +2940,23 @@ function StatusDot(props) {
 			'.sr-search-input{flex:1 1 auto;min-width:0;border:none;background:transparent;outline:none;font-size:var(--sr-fs-row);color:var(--dsw-alias-label-primary,#111);font-family:inherit}',
 			'.sr-search-input::placeholder{color:var(--dsw-alias-label-primary,#111)}',
 			'.sr-search-clear{width:20px;height:20px;border-radius:5px}',
-			'.sr-body{position:relative;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;gap:1px;padding-top:2px}',
+			'.sr-body{position:relative;flex:1 1 0;min-height:0;display:flex;flex-direction:column;gap:1px;padding-top:2px}',
 			'.sr-section{display:flex;flex-direction:column;min-height:0;border-radius:10px;overflow:hidden;transition:height .3s cubic-bezier(.4,0,.2,1),flex-grow .3s cubic-bezier(.4,0,.2,1),flex-basis .3s cubic-bezier(.4,0,.2,1),min-height .3s cubic-bezier(.4,0,.2,1);background:rgba(127,127,127,.055);background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,#f4f4f5) 46%,transparent);border:1px solid color-mix(in srgb,var(--dsw-alias-border-l1,rgba(0,0,0,.08)) 66%,transparent);box-shadow:inset 0 1px 0 rgba(255,255,255,.06);backdrop-filter:blur(10px) saturate(140%);-webkit-backdrop-filter:blur(10px) saturate(140%)}',
-			'.sr-section-ws{flex:0 0 auto;max-height:62%;min-height:0;overflow:hidden}',
+			'.sr-section-ws{flex:0 1 auto;min-height:34px;max-height:min(62%,calc(100% - 42px));overflow:hidden}',
 			'.sr-section-recent{flex:1 1 0;min-height:34px;overflow:hidden}',
 			'.sr-section-recent.is-collapsed{flex:0 0 34px;min-height:34px}',
+			'.sr-root.has-split .sr-body:not(.is-ws-collapsed):not(.is-recent-collapsed) .sr-section-ws{flex:var(--sr-ws-ratio,0.46) 1 0;min-height:34px;max-height:none}',
+			'.sr-root.has-split .sr-body:not(.is-ws-collapsed):not(.is-recent-collapsed) .sr-section-recent{flex:calc(1 - var(--sr-ws-ratio,0.46)) 1 0;min-height:34px}',
+			'.sr-body.is-recent-collapsed:not(.is-ws-collapsed) .sr-section-ws{flex:1 1 0;min-height:34px;max-height:none}',
+			'.sr-body.is-ws-collapsed .sr-section-ws{flex:0 0 34px;min-height:34px}',
 			
 			'.sr-section-body{flex:1 1 auto;display:flex;flex-direction:column;min-height:0;overflow:hidden}',
-			'.sr-section-inner{flex:1 1 auto;min-height:0;overflow:hidden;display:flex;flex-direction:column}',
-			'.sr-root.is-animating .sr-scroll{-webkit-mask-image:none;mask-image:none}',
-			'.sr-root.is-animating .sr-section{will-change:height}',
+			'.sr-section-inner{position:relative;flex:1 1 auto;min-height:0;overflow:hidden;display:flex;flex-direction:column}',
+			'.sr-section-inner::before,.sr-section-inner::after{content:"";position:absolute;left:0;right:0;z-index:2;pointer-events:none;height:0}',
+			'.sr-section-inner::before{top:0;height:var(--sr-fade-top,0px);background:linear-gradient(to bottom,var(--dsw-specific-sidebar-fill,#fff),transparent)}',
+			'.sr-section-inner::after{bottom:0;height:var(--sr-fade-bottom,0px);background:linear-gradient(to top,var(--dsw-specific-sidebar-fill,#fff),transparent)}',
+			'.sr-root.is-width-moving .sr-glass,.sr-root.is-width-moving .sr-section{-webkit-backdrop-filter:none !important;backdrop-filter:none !important}',
+			'.sr-root.is-width-moving .sr-row-title,.sr-root.is-width-moving .sr-ws-title{-webkit-mask-image:none !important;mask-image:none !important}',
 			'.sr-resize{position:relative;flex:none;height:8px;margin:0 4px -4px;display:flex;align-items:center;justify-content:center;cursor:default;border-radius:6px;touch-action:none;user-select:none;opacity:0;transition:opacity .18s ease,height .3s cubic-bezier(.4,0,.2,1),margin .3s cubic-bezier(.4,0,.2,1)}',
 			'.sr-body.is-ws-collapsed .sr-resize,.sr-body.is-recent-collapsed .sr-resize{opacity:0;pointer-events:none}',
 			'.sr-resize::before{content:"";position:absolute;left:0;right:0;top:-3px;bottom:-3px}',
@@ -2841,7 +2979,7 @@ function StatusDot(props) {
 			'.sr-collapse:hover{background:var(--dsw-alias-interactive-bg-hover,rgba(127,127,127,.14))}',
 			'.sr-collapse svg{transform:rotate(90deg);transition:transform .16s ease}',
 			'.sr-collapse.is-collapsed svg{transform:rotate(0deg)}',
-			'.sr-scroll{flex:1 1 0;min-height:0;overflow-y:auto;overflow-x:hidden;--sr-fade-top:0px;--sr-fade-bottom:0px;-webkit-mask-origin:padding-box;mask-origin:padding-box;padding:0 8px 4px 9px;border-top:6px solid transparent;scrollbar-gutter:stable;-webkit-mask-image:linear-gradient(to bottom,transparent 0,rgba(0,0,0,.30) calc(var(--sr-fade-top) * .4),rgba(0,0,0,.78) calc(var(--sr-fade-top) * .7),#000 var(--sr-fade-top),#000 calc(100% - var(--sr-fade-bottom)),rgba(0,0,0,.78) calc(100% - var(--sr-fade-bottom) * .7),rgba(0,0,0,.30) calc(100% - var(--sr-fade-bottom) * .4),transparent 100%);mask-image:linear-gradient(to bottom,transparent 0,rgba(0,0,0,.30) calc(var(--sr-fade-top) * .4),rgba(0,0,0,.78) calc(var(--sr-fade-top) * .7),#000 var(--sr-fade-top),#000 calc(100% - var(--sr-fade-bottom)),rgba(0,0,0,.78) calc(100% - var(--sr-fade-bottom) * .7),rgba(0,0,0,.30) calc(100% - var(--sr-fade-bottom) * .4),transparent 100%)}',
+			'.sr-scroll{flex:1 1 0;min-height:0;overflow-y:auto;overflow-x:hidden;padding:0 8px 4px 9px;border-top:6px solid transparent;scrollbar-gutter:stable}',
 			'.sr-section-ws .sr-scroll{flex:0 1 auto}',
 			'.sr-section-inner .sr-scroll{flex:1 1 auto;min-height:0}',
 			'.sr-section-recent .sr-scroll{display:flex;flex-direction:column;gap:5px}',
@@ -2893,8 +3031,8 @@ function StatusDot(props) {
 			'.sr-group-list{display:flex;flex-direction:column;gap:5px}',
 			'.sr-group:has(.sr-group-body.is-open){margin-bottom:3px}',
 			'.sr-root.is-resizing .sr-section{transition:none !important}',
-			'.sr-root.is-resizing .sr-section-ws{flex:0 0 var(--sr-drag-ws,auto) !important;height:auto !important;max-height:none !important}',
-			'.sr-root.is-resizing .sr-section-recent{flex:1 1 0 !important;height:auto !important;min-height:0 !important}',
+			'.sr-root.is-flip-animating .sr-section{transition:none !important}',
+			'.sr-root.is-flip-running .sr-section{max-height:none !important}',
 			'.sr-root.is-global-scroll{overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain}',
 			'.sr-root.is-global-scroll .sr-body{display:block;flex:none;overflow:visible;padding-top:0}',
 			'.sr-root.is-global-scroll .sr-section{flex:none !important;max-height:none !important;height:auto !important;margin-bottom:6px}',
@@ -2902,7 +3040,7 @@ function StatusDot(props) {
 			'.sr-root:not(.is-global-scroll) .sr-section-recent{margin-top:-2px}',
 			'.sr-root:not(.is-global-scroll) .sr-section-recent .sr-section-label{position:relative;top:-1px}',
 			'.sr-root:not(.is-global-scroll) .sr-resize{z-index:3}',
-			'[class*="scrollArea"]:has(.sr-root){grid-template-rows:8px max-content 2px minmax(0,1fr)}',
+			'[data-sidebar-scrollport]:has(.sr-root),[class*="scrollArea"]:has(.sr-root){grid-template-rows:8px max-content 2px minmax(0,1fr)}',
 			'.sr-root{max-height:100%}',
 			'.sr-root.is-resizing .sr-resize{opacity:1}',
 			'.sr-ws-row{display:flex;flex:0 0 auto;align-items:center;border-radius:10px;transition:background .16s ease,box-shadow .16s ease}',
@@ -2990,7 +3128,7 @@ function StatusDot(props) {
 			'.sr-toast-link{border:none;background:transparent;color:var(--dsw-alias-brand-primary,#4d6bfe);font-size:12px;font-family:inherit;cursor:pointer;padding:0 2px;white-space:nowrap}',
 			'.sr-toast-or{font-size:11px;color:var(--dsw-alias-label-primary,#111)}',
 			'.sr-toast-close{display:inline-flex;border:none;background:transparent;color:var(--dsw-alias-label-tertiary,rgba(0,0,0,.45));cursor:pointer;padding:2px;border-radius:4px}',
-			'.sr-root.is-rail{align-items:center;padding:6px 0;gap:6px}',
+			'.sr-root.is-rail{align-items:center;padding:6px 0;gap:6px;margin-left:0;width:100%}',
 			'.sr-rail-actions{display:flex;flex-direction:column;gap:4px;flex:none}',
 			'.sr-rail-list{display:flex;flex-direction:column;align-items:center;gap:6px;flex:1 1 auto;min-height:0;overflow-y:auto;padding:4px 0;width:100%}',
 			'.sr-rail-btn{width:28px;height:28px;flex:none;display:flex;align-items:center;justify-content:center;border:none;border-radius:50%;background:color-mix(in srgb,var(--dsw-alias-bg-layer-2,#f4f4f5) 80%,transparent);color:var(--dsw-alias-label-primary,#111);font-size:11.5px;font-family:inherit;cursor:pointer}',
