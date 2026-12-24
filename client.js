@@ -128,6 +128,8 @@ window.__ModuleLoader__.load({
 			'menu.unpinSession': '取消置顶',
 			'menu.pinProject': '置顶项目',
 			'menu.unpinProject': '取消置顶项目',
+			'menu.editWorkspace': '编辑项目…',
+			'menu.openFolder': '打开所在文件夹',
 			'menu.sessionId': '复制 Session ID',
 			'menu.openInNew': '打开',
 			'toast.sessionIdCopied': 'Session ID 已复制',
@@ -154,6 +156,7 @@ window.__ModuleLoader__.load({
 			'toast.pinFailed': '置顶失败',
 			'toast.unpinFailed': '取消置顶失败',
 			'toast.createFailed': '创建项目失败',
+			'toast.openFolderFailed': '无法打开所在文件夹，请重试',
 			'toast.forkRequiresOpen': '该会话尚未打开，无法分叉。',
 			'appearance.label': '外观',
 			'font.size': '字号',
@@ -246,6 +249,8 @@ window.__ModuleLoader__.load({
 			'menu.unpinSession': 'Unpin session',
 			'menu.pinProject': 'Pin project',
 			'menu.unpinProject': 'Unpin project',
+			'menu.editWorkspace': 'Edit workspace…',
+			'menu.openFolder': 'Open containing folder',
 			'menu.sessionId': 'Copy session ID',
 			'menu.openInNew': 'Open',
 			'toast.sessionIdCopied': 'Session ID copied',
@@ -272,6 +277,7 @@ window.__ModuleLoader__.load({
 			'toast.pinFailed': 'Could not pin the session',
 			'toast.unpinFailed': 'Could not unpin the session',
 			'toast.createFailed': 'Could not create the workspace',
+			'toast.openFolderFailed': 'Could not open the containing folder. Try again.',
 			'toast.forkRequiresOpen': 'This session is not open yet.',
 			'appearance.label': 'Appearance',
 			'font.size': 'Font size',
@@ -2130,6 +2136,8 @@ function StatusDot(props) {
 				if (!menu || menu.kind !== 'workspace') return [];
 				const group = menu.group;
 				const projectPinned = !!(group && Array.isArray(view.pinnedProjects) && view.pinnedProjects.indexOf(group.id) >= 0);
+				const canEditProject = typeof props.editProject === 'function';
+				const canOpenFolder = typeof props.openFolder === 'function';
 				const out = [
 					{ id: 'new-session', label: tr('actions.newSession'), icon: h(Icon, { name: 'newChat', size: 14 }) }
 				];
@@ -2140,11 +2148,18 @@ function StatusDot(props) {
 						icon: h(Icon, { name: projectPinned ? 'pin' : 'pinFill', size: 14 })
 					});
 					out.push({ type: 'separator', id: 'ws-sep' });
-					out.push({ id: 'rename', label: tr('rename'), icon: h(Icon, { name: 'edit', size: 14 }) });
+					if (canEditProject) {
+						out.push({ id: 'edit-project', label: tr('menu.editWorkspace'), icon: h(Icon, { name: 'edit', size: 14 }) });
+					} else {
+						out.push({ id: 'rename', label: tr('rename'), icon: h(Icon, { name: 'edit', size: 14 }) });
+					}
+					if (canOpenFolder) {
+						out.push({ id: 'open-folder', label: tr('menu.openFolder'), icon: h(Icon, { name: 'folderOpen', size: 14 }) });
+					}
 					out.push({ id: 'delete', label: tr('delete.workspace'), icon: h(Icon, { name: 'trash', size: 14 }), danger: true });
 				}
 				return out;
-			}, [menu, tr, view.pinnedProjects]);
+			}, [menu, tr, view.pinnedProjects, props]);
 
 			function onWorkspaceMenuPick(id) {
 				const group = menu && menu.group;
@@ -2152,6 +2167,25 @@ function StatusDot(props) {
 				if (id === 'new-session') newSession(group.kind === 'workspace' ? group.id : undefined);
 				else if (id === 'pin-project') toggleProjectPin(group.id, true);
 				else if (id === 'unpin-project') toggleProjectPin(group.id, false);
+				else if (id === 'edit-project') {
+					if (typeof props.editProject === 'function') {
+						try {
+							Promise.resolve(props.editProject(group.id)).catch(function () {});
+						} catch (err) {
+							/* the host declines edits without opening a dialog */
+						}
+					}
+				} else if (id === 'open-folder') {
+					if (typeof props.openFolder === 'function') {
+						try {
+							Promise.resolve(props.openFolder(group.path)).catch(function () {
+								notify({ message: tr('toast.openFolderFailed') });
+							});
+						} catch (err) {
+							notify({ message: tr('toast.openFolderFailed') });
+						}
+					}
+				}
 				else if (id === 'rename') setDialog({ type: 'rename-workspace', id: group.id, value: group.title, busy: false, error: null });
 				else if (id === 'delete') setDialog({ type: 'delete-workspace', id: group.id, value: group.title, busy: false, error: null });
 				setMenu(null);
@@ -3267,6 +3301,45 @@ function StatusDot(props) {
 						const service = ui();
 						if (!service || typeof service.unpinSession !== 'function') return undefined;
 						return function (id) { return Promise.resolve(service.unpinSession(id)); };
+					}
+				});
+				Object.defineProperty(actions, 'editProject', {
+					enumerable: true,
+					get: function () {
+						const service = ui();
+						if (!service || typeof service.editProject !== 'function') return undefined;
+						return function (id) {
+							try {
+								service.editProject(id);
+								return Promise.resolve();
+							} catch (err) {
+								return Promise.reject(err);
+							}
+						};
+					}
+				});
+				Object.defineProperty(actions, 'openFolder', {
+					enumerable: true,
+					get: function () {
+						let desktop = null;
+						try {
+							const remote = lookup('remote');
+							desktop = remote && remote.desktopFiles ? remote.desktopFiles : null;
+						} catch (err) {
+							desktop = null;
+						}
+						if (!desktop || typeof desktop.open !== 'function') return undefined;
+						return function (path) {
+							if (typeof path !== 'string' || !path) return Promise.reject(new Error('workspace path unavailable'));
+							try {
+								return Promise.resolve(desktop.open({ path: path, action: 'reveal' })).then(function (result) {
+									if (result && result.ok) return true;
+									throw new Error('desktopFiles.open was not acknowledged');
+								});
+							} catch (err) {
+								return Promise.reject(err);
+							}
+						};
 					}
 				});
 

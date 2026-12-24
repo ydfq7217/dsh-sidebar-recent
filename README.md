@@ -16,7 +16,7 @@
 - **双向定位**：在任一栏点击会话，另一栏自动展开对应分组并平滑滚动到该行。
 - **搜索**：按名称检索会话（含历史消息片段），带防抖与中止请求。
 - **会话操作**：打开、分叉、重命名、归档 / 取消归档、置顶 / 取消置顶、复制 Session ID。
-- **项目管理**：新建会话、重命名、删除工作区、置顶 / 取消置顶项目、添加工作区目录。
+- **项目管理**：新建会话、删除工作区、置顶 / 取消置顶项目、添加工作区目录；在 DSH 0.4+ 可通过「编辑项目…」重命名并管理一个工作区绑定的多个目录，通过「打开所在文件夹」在系统文件管理器中定位主目录。
 - **状态指示**：进行中显示旋转圆环，需要用户交互时显示橙色问号圆环，有未读完成时显示小蓝点（会话获焦后自动消失）。
 - **外观**：字号三级独立调节（区块标题 / 项目文件夹 / 会话，8–22px 连续可调）、面板背景三态（毛玻璃 / 与侧栏融合 / 增强对比）、状态标识左右可切换、中文 / English。
 
@@ -50,7 +50,7 @@ dsh plugin --profile desktop remove dsh-sidebar-recent #卸载
 
 ## 兼容性
 
-- DSH Desktop / Web （ >=0.2.x <0.3.0 可用 ）
+- DSH Desktop / Web （ >=0.2.x <0.5.0 可用 ）
 - 依赖槽位：`sidebar.workspaces`（`single`），并以 `children` 声明 `sidebar.workspaces.directoryFlow`、`sidebar.workspaces.session.menu.item`、`sidebar.workspaces.session.row.action`、`sidebar.session.row.leading`、`sidebar.session.row.hover`，与官方 ui-workspace 的槽位契约保持一致。
 - 使用主题 token（`--dsw-alias-*`）着色，浅色 / 深色主题均可读
 

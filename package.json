@@ -1,9 +1,16 @@
 {
   "name": "dsh-sidebar-recent",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "private": false,
   "type": "module",
   "description": "Sidebar Recent: a project-grouped session browser with a chronological Recent list for DeepSeek Harness.",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ydfq7217/dsh-sidebar-recent.git"
+  },
+  "bugs": {
+    "url": "https://github.com/ydfq7217/dsh-sidebar-recent/issues"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
